@@ -269,6 +269,15 @@ mod tests {
     static AMBIENTE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
+    fn o_botao_da_barra_pede_o_nome_do_pack_e_o_padrao_do_hicolor_existe() {
+        let padrao = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join(format!("{}.svg", crate::app::ICONE_DA_BARRA));
+        assert!(padrao.is_file(), "{}", padrao.display());
+        assert_eq!(crate::app::ICONE_DA_BARRA, format!("{}-symbolic", <crate::app::AppModel as cosmic::Application>::APP_ID));
+    }
+
+    #[test]
     fn cor_aceita_so_hex() {
         assert_eq!(Cor::parse("#cba6f7"), Some(Cor([0xcb, 0xa6, 0xf7, 255])));
         assert_eq!(Cor::parse("#1e1e2ecc"), Some(Cor([0x1e, 0x1e, 0x2e, 0xcc])));

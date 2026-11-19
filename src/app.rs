@@ -41,6 +41,8 @@ use cosmic::{
     },
 };
 
+pub const ICONE_DA_BARRA: &str = "io.github.meowsystem.Eyedropper-symbolic";
+
 // ---------------------------------------------------------------------------
 // Command-line flags
 // ---------------------------------------------------------------------------
@@ -329,7 +331,7 @@ impl cosmic::Application for AppModel {
 
     /// Draw the applet button in the panel.
     fn view(&self) -> Element<'_, Self::Message> {
-        let botao = crate::tema::botao(&self.core.applet, "color-select-symbolic", self.tinta())
+        let botao = crate::tema::botao(&self.core.applet, ICONE_DA_BARRA, self.tinta())
             .on_press(Message::TogglePopup);
         self.core
             .applet
