@@ -189,7 +189,7 @@ pub struct AppModel {
 #[derive(Debug, Clone)]
 pub enum Message {
     TogglePopup,
-    Surface(cosmic::surface::Action),
+    Surface(cosmic::surface::Action<Message>),
     PopupClosed(Id),
     UpdateConfig(Config),
     /// The "Copy on selection" toggle was changed.
