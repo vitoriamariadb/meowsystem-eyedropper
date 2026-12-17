@@ -166,3 +166,105 @@ impl From<Color> for (String, String, String) {
 /// is handled automatically by the portal ("Remember" checkbox on first
 /// prompt).
 pub use wayland::capture_outputs;
+
+/// Pair each overlay with the capture of the same output.
+///
+/// `overlays` holds, per overlay, its id, the connector name and the logical
+/// position of its output.  A capture is matched by name first and by
+/// position second, and serves one overlay only.
+///
+/// Returns the captures in overlay order, the ids that got one (parallel to
+/// the captures) and the ids left without a capture.
+#[must_use]
+pub fn pair_overlays<I: Copy>(
+    overlays: &[(I, String, (i32, i32))],
+    captures: Vec<CapturedOutput>,
+) -> (Vec<CapturedOutput>, Vec<I>, Vec<I>) {
+    let mut pool: Vec<Option<CapturedOutput>> = captures.into_iter().map(Some).collect();
+    let mut paired = Vec::new();
+    let mut ids = Vec::new();
+    let mut orphans = Vec::new();
+
+    for (id, name, pos) in overlays {
+        let found = pool
+            .iter()
+            .position(|c| c.as_ref().is_some_and(|c| c.name == *name))
+            .or_else(|| {
+                pool.iter()
+                    .position(|c| c.as_ref().is_some_and(|c| (c.pos_x, c.pos_y) == *pos))
+            });
+        match found.and_then(|i| pool[i].take()) {
+            Some(capture) => {
+                paired.push(capture);
+                ids.push(*id);
+            }
+            None => orphans.push(*id),
+        }
+    }
+
+    (paired, ids, orphans)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CapturedOutput, pair_overlays};
+
+    fn capture(name: &str, pos_x: i32) -> CapturedOutput {
+        let rgba = image::RgbaImage::new(1, 1);
+        CapturedOutput {
+            name: name.to_string(),
+            image_handle: cosmic::widget::image::Handle::from_rgba(1, 1, rgba.clone().into_vec()),
+            rgba,
+            width: 1,
+            height: 1,
+            logical_width: 1,
+            logical_height: 1,
+            pos_x,
+            pos_y: 0,
+        }
+    }
+
+    fn overlay(id: u8, name: &str, pos_x: i32) -> (u8, String, (i32, i32)) {
+        (id, name.to_string(), (pos_x, 0))
+    }
+
+    #[test]
+    fn output_announced_twice_gets_one_overlay() {
+        let overlays = [overlay(1, "HDMI-A-1", 0), overlay(2, "HDMI-A-1", 0)];
+        let (captures, ids, orphans) = pair_overlays(&overlays, vec![capture("HDMI-A-1", 0)]);
+        assert_eq!(captures.len(), 1);
+        assert_eq!(ids, vec![1]);
+        assert_eq!(orphans, vec![2]);
+    }
+
+    #[test]
+    fn captures_follow_the_overlay_order() {
+        let overlays = [overlay(1, "DP-1", 1920), overlay(2, "HDMI-A-1", 0)];
+        let (captures, ids, orphans) = pair_overlays(
+            &overlays,
+            vec![capture("HDMI-A-1", 0), capture("DP-1", 1920)],
+        );
+        let names: Vec<&str> = captures.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["DP-1", "HDMI-A-1"]);
+        assert_eq!(ids, vec![1, 2]);
+        assert_eq!(orphans, Vec::<u8>::new());
+    }
+
+    #[test]
+    fn unnamed_capture_is_paired_by_position() {
+        let overlays = [overlay(1, "HDMI-A-1", 0)];
+        let (captures, ids, orphans) = pair_overlays(&overlays, vec![capture("monitor-0", 0)]);
+        assert_eq!(captures.len(), 1);
+        assert_eq!(ids, vec![1]);
+        assert_eq!(orphans, Vec::<u8>::new());
+    }
+
+    #[test]
+    fn overlay_of_a_vanished_output_is_left_out() {
+        let overlays = [overlay(1, "", i32::MIN), overlay(2, "HDMI-A-1", 0)];
+        let (captures, ids, orphans) = pair_overlays(&overlays, vec![capture("HDMI-A-1", 0)]);
+        assert_eq!(captures.len(), 1);
+        assert_eq!(ids, vec![2]);
+        assert_eq!(orphans, vec![1]);
+    }
+}

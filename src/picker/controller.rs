@@ -172,7 +172,7 @@ impl PickerController {
     /// `self.hover`.
     ///
     /// Returns the new [`HoverInfo`] on success, or `None` if the overlay
-    /// window ID is unknown.
+    /// window ID is unknown or has no capture.
     pub fn on_pointer_motion(
         &mut self,
         overlay_id: cosmic::iced::window::Id,
@@ -180,7 +180,7 @@ impl PickerController {
         surface_y: f32,
     ) -> Option<HoverInfo> {
         let output_idx = self.overlay_output_index(overlay_id)?;
-        let output = &self.captures[output_idx];
+        let output = self.captures.get(output_idx)?;
 
         // Surface-local coordinates are already output-local logical
         // coordinates (the overlay spans the entire output).

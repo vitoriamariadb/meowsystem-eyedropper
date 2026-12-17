@@ -511,49 +511,70 @@ impl cosmic::Application for AppModel {
                     return Task::none();
                 }
 
-                let mut image_handles = Vec::with_capacity(captures.len());
-                for cap in &captures {
-                    image_handles.push(cap.image_handle.clone());
-                }
+                // Overlays and captures come from two independent output
+                // lists; pair them by output, never by list position.
+                let precreated = !self.pending_overlay_ids.is_empty();
+                let overlays: Vec<(window::Id, String, (i32, i32))> = if precreated {
+                    std::mem::take(&mut self.pending_overlay_ids)
+                        .into_iter()
+                        .map(|id| {
+                            let state = self.outputs.iter().find(|o| o.id == id);
+                            (
+                                id,
+                                state.map_or_else(String::new, |o| o.name.clone()),
+                                state.map_or((i32::MIN, i32::MIN), |o| o.logical_pos),
+                            )
+                        })
+                        .collect()
+                } else {
+                    self.outputs
+                        .iter()
+                        .map(|o| (o.id, o.name.clone(), o.logical_pos))
+                        .collect()
+                };
+                let (captures, overlay_ids, orphans) = picker::pair_overlays(&overlays, captures);
 
-                // If overlays were pre-created (transparent) during
-                // EyedropperClicked, reuse them — just populate the picker
-                // with the captured data.  The overlay views will render
-                // the frozen image on the next frame, completing the
-                // flicker-free transition.
-                if !self.pending_overlay_ids.is_empty() {
-                    let overlay_ids = std::mem::take(&mut self.pending_overlay_ids);
-                    let n_overlays = overlay_ids.len();
-                    self.picker = Some(PickerController::new_with_captures(
-                        captures,
-                        image_handles,
-                        overlay_ids,
-                    ));
-                    log::debug!(
-                        "[picker]   picker created in Picking state with {n_overlays} overlays"
-                    );
-                    return Task::none();
-                }
-
-                // Fallback: create overlay windows now (no pre-creation).
                 let mut tasks: Vec<Task<cosmic::Action<Self::Message>>> = Vec::new();
-                let mut overlay_ids = Vec::new();
+                if precreated {
+                    for id in orphans {
+                        log::warn!("[picker]   overlay without a capture — destroyed");
+                        tasks.push(destroy_layer_surface(id));
+                    }
+                }
 
-                for output_state in &self.outputs {
-                    let overlay_id = output_state.id;
-                    overlay_ids.push(overlay_id);
-                    tasks.push(get_layer_surface(SctkLayerSurfaceSettings {
-                        id: overlay_id,
-                        layer: Layer::Overlay,
-                        keyboard_interactivity: KeyboardInteractivity::Exclusive,
-                        anchor: Anchor::all(),
-                        output: IcedOutput::Output(output_state.output.clone()),
-                        namespace: "color-picker".to_string(),
-                        size: Some((None, None)),
-                        exclusive_zone: -1,
-                        size_limits: Limits::NONE.min_height(1.0).min_width(1.0),
-                        ..Default::default()
-                    }));
+                if overlay_ids.is_empty() {
+                    log::error!("[picker]   no capture matches an output — error + cancel");
+                    self.error = Some(fl!("no-outputs-captured"));
+                    if self.flags.pick {
+                        std::process::exit(1);
+                    }
+                    tasks.push(self.cancel_picker());
+                    return Task::batch(tasks);
+                }
+
+                let image_handles = captures.iter().map(|c| c.image_handle.clone()).collect();
+
+                // Overlays pre-created (transparent) during EyedropperClicked
+                // are reused: the views render the frozen image on the next
+                // frame.  Without pre-creation, create them now.
+                if !precreated {
+                    for output_state in &self.outputs {
+                        if !overlay_ids.contains(&output_state.id) {
+                            continue;
+                        }
+                        tasks.push(get_layer_surface(SctkLayerSurfaceSettings {
+                            id: output_state.id,
+                            layer: Layer::Overlay,
+                            keyboard_interactivity: KeyboardInteractivity::Exclusive,
+                            anchor: Anchor::all(),
+                            output: IcedOutput::Output(output_state.output.clone()),
+                            namespace: "color-picker".to_string(),
+                            size: Some((None, None)),
+                            exclusive_zone: -1,
+                            size_limits: Limits::NONE.min_height(1.0).min_width(1.0),
+                            ..Default::default()
+                        }));
+                    }
                 }
 
                 let n_overlays = overlay_ids.len();
@@ -585,50 +606,35 @@ impl cosmic::Application for AppModel {
             // ── Wayland output event (hotplug / geometry) ───────────────
             Message::OutputEvent(o_event, wl_output) => {
                 match *o_event {
-                    OutputEvent::Created(Some(info))
-                        if info.name.is_some()
-                            && info.logical_size.is_some()
-                            && info.logical_position.is_some() =>
-                    {
-                        self.outputs.push(OutputState {
-                            output: wl_output,
-                            id: window::Id::unique(),
-                            name: info.name.unwrap(),
-                            logical_size: info
-                                .logical_size
-                                .map(|(w, h)| (w.cast_unsigned(), h.cast_unsigned()))
-                                .unwrap(),
-                            logical_pos: info.logical_position.unwrap(),
-                        });
-                    }
                     OutputEvent::Removed => {
                         self.outputs.retain(|o| o.output != wl_output);
                     }
-                    OutputEvent::InfoUpdate(info)
+                    // The same output can be announced more than once
+                    // (Created after an InfoUpdate, or Created twice): one
+                    // entry per output, updated in place.
+                    OutputEvent::Created(Some(info)) | OutputEvent::InfoUpdate(info)
                         if info.name.is_some()
                             && info.logical_size.is_some()
                             && info.logical_position.is_some() =>
                     {
+                        let name = info.name.unwrap();
+                        let logical_size = info
+                            .logical_size
+                            .map(|(w, h)| (w.cast_unsigned(), h.cast_unsigned()))
+                            .unwrap();
+                        let logical_pos = info.logical_position.unwrap();
                         if let Some(state) = self.outputs.iter_mut().find(|o| o.output == wl_output)
                         {
-                            state.name = info.name.unwrap();
-                            state.logical_size = info
-                                .logical_size
-                                .map(|(w, h)| (w.cast_unsigned(), h.cast_unsigned()))
-                                .unwrap();
-                            state.logical_pos = info.logical_position.unwrap();
+                            state.name = name;
+                            state.logical_size = logical_size;
+                            state.logical_pos = logical_pos;
                         } else {
-                            // Output appeared without a Created event –
-                            // treat as new.
                             self.outputs.push(OutputState {
                                 output: wl_output,
                                 id: window::Id::unique(),
-                                name: info.name.unwrap(),
-                                logical_size: info
-                                    .logical_size
-                                    .map(|(w, h)| (w.cast_unsigned(), h.cast_unsigned()))
-                                    .unwrap(),
-                                logical_pos: info.logical_position.unwrap(),
+                                name,
+                                logical_size,
+                                logical_pos,
                             });
                         }
                     }
